@@ -20,6 +20,7 @@ import argparse
 import json
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -95,13 +96,22 @@ def check_product(purl: str, package: str) -> tuple[list[str], str | None]:
 def conda_forge_versions(package: str, cache: dict) -> set[str] | None:
     if package not in cache:
         url = f"https://api.anaconda.org/package/conda-forge/{package}"
-        try:
-            with urllib.request.urlopen(url, timeout=30) as response:
-                cache[package] = set(json.load(response).get("versions", []))
-        except urllib.error.HTTPError as error:
-            if error.code != 404:
-                raise
-            cache[package] = None
+        # anaconda.org sometimes stalls, so retry transient failures before failing CI.
+        for attempt in range(1, 5):
+            try:
+                with urllib.request.urlopen(url, timeout=30) as response:
+                    cache[package] = set(json.load(response).get("versions", []))
+                break
+            except urllib.error.HTTPError as error:
+                if error.code == 404:
+                    cache[package] = None
+                    break
+                if error.code < 500 or attempt == 4:
+                    raise
+            except (TimeoutError, urllib.error.URLError):
+                if attempt == 4:
+                    raise
+            time.sleep(2**attempt)
     return cache[package]
 
 
