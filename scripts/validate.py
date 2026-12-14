@@ -1,32 +1,28 @@
 #!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["jsonschema>=4.23", "rfc3339-validator>=0.1.4", "packageurl-python>=0.16"]
-# ///
 """Validate every override document in this repository.
 
 Usage:
-    uv run scripts/validate.py [--fix] [--check-conda-forge] [FILE ...]
+    pixi run validate [--fix] [--check-conda-forge] [FILE ...]
 
 Without FILE arguments every conda-forge/**/*.json document is checked.
 --fix rewrites formatting and product PURLs into their canonical form.
 --check-conda-forge also checks that each package and listed version exists
-on conda-forge (needs network access).
+on conda-forge, using its sharded repodata on conda.anaconda.org (needs
+network access).
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import re
 import sys
-import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, FormatChecker
 from packageurl import PackageURL
+from rattler import Channel, Gateway, Platform
 
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = json.loads((ROOT / "schema" / "override.schema.json").read_text())
@@ -39,6 +35,10 @@ BUILD = re.compile(r"^[a-zA-Z0-9_.+]+$")
 VERSION = re.compile(r"^([0-9]+!)?[0-9a-z_.+]+$")
 VERS_CONSTRAINT = re.compile(r"^(>=|<=|!=|<|>|=)?(.+)$")
 QUALIFIERS = {"build", "build_number", "subdir", "vers"}
+CONDA_FORGE_SUBDIRS = [
+    "noarch", "linux-64", "linux-aarch64", "linux-ppc64le",
+    "osx-64", "osx-arm64", "win-64", "win-arm64",
+]
 
 
 def format_document(doc: dict) -> str:
@@ -93,29 +93,27 @@ def check_product(purl: str, package: str) -> tuple[list[str], str | None]:
     return errors, parsed.to_string()
 
 
-def conda_forge_versions(package: str, cache: dict) -> set[str] | None:
-    if package not in cache:
-        url = f"https://api.anaconda.org/package/conda-forge/{package}"
-        # anaconda.org sometimes stalls, so retry transient failures before failing CI.
-        for attempt in range(1, 5):
-            try:
-                with urllib.request.urlopen(url, timeout=30) as response:
-                    cache[package] = set(json.load(response).get("versions", []))
-                break
-            except urllib.error.HTTPError as error:
-                if error.code == 404:
-                    cache[package] = None
-                    break
-                if error.code < 500 or attempt == 4:
-                    raise
-            except (TimeoutError, urllib.error.URLError):
-                if attempt == 4:
-                    raise
-            time.sleep(2**attempt)
-    return cache[package]
+def conda_forge_versions(packages: set[str]) -> dict[str, set[str]]:
+    """Map each package to its versions on conda-forge; packages absent from it map to an empty set.
+
+    Reads conda-forge's sharded repodata from conda.anaconda.org with py-rattler, so
+    only the shards of the requested packages are downloaded.
+    """
+    gateway = Gateway()
+    platforms = [Platform(subdir) for subdir in CONDA_FORGE_SUBDIRS]
+    per_platform = asyncio.run(
+        gateway.query([Channel("conda-forge")], platforms, sorted(packages), recursive=False)
+    )
+    versions: dict[str, set[str]] = {package: set() for package in packages}
+    for records in per_platform:
+        for record in records:
+            name = record.name.normalized
+            if name in versions:
+                versions[name].add(str(record.version))
+    return versions
 
 
-def validate(path: Path, fix: bool, check_conda_forge: bool, cache: dict) -> list[str]:
+def validate(path: Path, fix: bool, conda_forge: dict[str, set[str]] | None) -> list[str]:
     relative = path.resolve().relative_to(ROOT).as_posix()
     parts = relative.split("/")
     if len(parts) != 4 or parts[0] != "conda-forge":
@@ -158,10 +156,10 @@ def validate(path: Path, fix: bool, check_conda_forge: bool, cache: dict) -> lis
             if canonical in seen:
                 errors.append(f"statements/{index}: product {canonical} appears more than once")
             seen.add(canonical)
-            if check_conda_forge and canonical and not product_errors:
-                versions = conda_forge_versions(package, cache)
+            if conda_forge is not None and canonical and not product_errors:
+                versions = conda_forge.get(package, set())
                 version = PackageURL.from_string(canonical).version
-                if versions is None:
+                if not versions:
                     errors.append(f"{package!r} is not a conda-forge package")
                 elif version and version not in versions:
                     errors.append(f"statements/{index}: conda-forge has no {package} {version}")
@@ -171,7 +169,7 @@ def validate(path: Path, fix: bool, check_conda_forge: bool, cache: dict) -> lis
         if fix:
             path.write_text(formatted)
         else:
-            errors.append("not canonically formatted; run `uv run scripts/validate.py --fix`")
+            errors.append("not canonically formatted; run `pixi run validate --fix`")
     return errors
 
 
@@ -188,9 +186,12 @@ def main() -> int:
     for path in stray:
         print(f"{path.relative_to(ROOT)}: only .json documents belong under conda-forge/")
         failed = True
-    cache: dict = {}
+    conda_forge = None
+    if args.check_conda_forge:
+        packages = {path.resolve().parent.name for path in files}
+        conda_forge = conda_forge_versions(packages)
     for path in files:
-        errors = validate(path, args.fix, args.check_conda_forge, cache)
+        errors = validate(path, args.fix, conda_forge)
         for error in errors:
             print(f"{path.resolve().relative_to(ROOT)}: {error}")
         failed |= bool(errors)

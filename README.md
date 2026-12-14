@@ -54,7 +54,7 @@ Product PURLs have the form `pkg:conda/conda-forge/<package>[@<version>][?<quali
 
 `vers` and an exact version are mutually exclusive. Write the PURL in canonical
 form: range operators are percent-encoded (`<` is `%3C`, `>` is `%3E`, `|` is
-`%7C`, `=` is `%3D`). `uv run scripts/validate.py --fix` rewrites them for you.
+`%7C`, `=` is `%3D`). `pixi run validate --fix` rewrites them for you.
 
 **Build-number convention.** A `fixed` product with `build_number=N` covers
 build number N **and every later build** of that version: conda-forge build
@@ -92,9 +92,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) to add one.
 ## Validation
 
 ```sh
-uv run scripts/validate.py                       # schema, layout, canonical PURLs, formatting
-uv run scripts/validate.py --check-conda-forge   # also checks packages and versions exist
-uv run scripts/validate.py --fix                 # rewrite formatting and PURLs canonically
+pixi run validate                       # schema, layout, canonical PURLs, formatting
+pixi run validate --check-conda-forge   # also checks packages and versions exist
+pixi run validate --fix                 # rewrite formatting and PURLs canonically
 ```
 
 CI runs the full check on every pull request and push.

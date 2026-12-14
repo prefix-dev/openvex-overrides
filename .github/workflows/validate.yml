@@ -13,5 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - run: uv run scripts/validate.py --check-conda-forge
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          locked: true
+      - run: pixi run validate --check-conda-forge

@@ -26,7 +26,7 @@
      | `inline_mitigations_already_exist` | A build option or patch neutralizes the flaw |
 4. **Keep the products narrow.** List only the versions or builds the evidence
    covers. Use a `vers` range only when the evidence covers the whole range.
-5. **Validate:** `uv run scripts/validate.py --fix --check-conda-forge`.
+5. **Validate:** `pixi run validate --fix --check-conda-forge`.
 6. **Open a pull request.** A prefix.dev maintainer reviews the evidence before
    merging. Basilisk picks up merged changes on its next sync.
 
